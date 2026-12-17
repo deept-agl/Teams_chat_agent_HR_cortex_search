@@ -1,174 +1,99 @@
-## Teams Cortex Chat Agent-HR policies
+# Snowflake Cortex Search + Microsoft Teams: an HR policy chat agent (RAG)
 
-A Snowflake Cortex Search project that helps employees find answers from HR policy documents through natural-language conversations within their Teams chat.
+**Employees ask HR questions in Microsoft Teams ("How many days' notice do I have to give?") and get answers grounded in the company's HR policy PDFs. Snowflake parses and chunks the PDFs, Cortex Search indexes them, and a Cortex Agent answers only from what it finds, in Teams or in Snowflake CoWork.**
 
-The project uploads HR policy PDFs to a Snowflake stage, extracts and chunks the document content, creates a Cortex Search Service, and connects it to a Cortex Agent. The agent can be accessed through Snowflake Cortex CoWork and Microsoft Teams Chat.
+![Project overview](docs/project_main_image.png)
 
-![CProject Intro](docs/project_main_image.png)
+▶️ **Video walkthrough:** [Cortex Search + Teams Agent](https://youtu.be/5QNJc-8P7YU)
 
-### Use Case
+---
 
-Employees/New Joiners often need quick answers to questions such as:
-1. What is the leave policy?
-2. What are the office working hours?
-3. What is the notice period?
-4. Who is eligible for an annual health check-up?
-5. What is the business travel process?
-6. What is the employee separation process?
+## What this project does
 
-The agent answers only from the uploaded HR policy documents.
-### Documents Included
+- Loads 6 HR policy PDFs (annual health check, leave, notice period, office timings, separation, travel; from a public Kaggle set) into a stage.
+- Parses them with `AI_PARSE_DOCUMENT` and splits by markdown headers with `SPLIT_TEXT_MARKDOWN_HEADER`, keeping a scoped file URL for each chunk.
+- Indexes the chunks in the Cortex Search service `POLICY_SEARCH`.
+- Creates `HR_POLICY_AGENT`, a Cortex Agent with one `cortex_search` tool. It must search for every question, answer only from retrieved text, name the policy document, and say clearly when something isn't covered.
+- Connects the agent to Microsoft Teams through the **Snowflake Cortex Agents** Teams app and an Entra ID external OAuth security integration.
 
-The Cortex Search Service is created using the following HR policies: 
-The dataset has been downloaded from Kaggle 
-https://www.kaggle.com/datasets/harekalrajesh/hr-policy-docs-pdf?resource=download
+## Architecture
 
-- Annual Health Check-up Policy
-- Leave Policy
-- Notice Period Policy
-- Office Time Policy
-- Separation Policy
-- Travel Policy
-
-Questions related to payroll, flexible pay, investment declaration, onboarding, IT access, or other HR topics are outside the scope of this demo.
-### Architecture
-```text
-HR Policy PDFs
-      │
-      ▼
-Snowflake Stage
-      │
-      ▼
-AI Parse Document
-      │
-      ▼
-Document Chunking
-      │
-      ▼
-Cortex Search Service
-      │
-      ▼
-Cortex Agent
-      │
-      ├── Snowflake Cortex CoWork
-      │
-      └── Microsoft Teams Application
-```
-## Setup
-
-### 1. Create Snowflake Objects
-
-Create the database, schema, warehouse, stage, and required tables.
-
-```sql
-01_setup_load_data_parse_pdf/01_create_db_schema_warehouse.sql
+```mermaid
+flowchart TB
+    PDF["6 HR policy PDFs"] --> ST[("POLICIES_STAGE")]
+    ST -->|AI_PARSE_DOCUMENT| RT[("RAW_TEXT")]
+    RT -->|SPLIT_TEXT_MARKDOWN_HEADER| CH[("DOC_CHUNKS<br/>+ file URL")]
+    CH --> CS{{"Cortex Search<br/>POLICY_SEARCH"}}
+    CS --> AG{{"Cortex Agent<br/>HR_POLICY_AGENT"}}
+    AG --> CW["Snowflake CoWork"]
+    AG --> T["Microsoft Teams<br/>Snowflake Cortex Agents app"]
+    EN["Entra ID tenant<br/>admin consent"] -. external OAuth .-> SI["Security integration<br/>entra_id_cortex_agents_integration"] -.-> AG
 ```
 
-### 2. Upload HR Policy PDFs
+## Prerequisites
 
-Upload the policy documents to the Snowflake stage.
+- A Snowflake account with `ACCOUNTADMIN`, Cortex Search and Cortex Agents in your region (or cross-region inference on).
+- For Teams: a Microsoft 365 tenant where you are a Global Administrator (a Microsoft 365 Business trial works; use a new account, not your work one), and the Teams desktop or web app.
 
-```sql
-01_setup_load_data_parse_pdf/02_load_data.sql
+## Setup and run order
+
+```bash
+git clone https://github.com/deept-agl/Teams_chat_agent_HR_cortex_search.git
 ```
 
-### 3. Parse and Chunk Documents
+**Part A: the agent in Snowflake**
 
-Extract text from the PDFs and split it into searchable chunks.
+| # | Step | What happens |
+|---|---|---|
+| 1 | `01_setup_load_data_parse_pdf/01_create_db_schema_warehouse.sql` | `HR_POLICIES_DB.DEV`, warehouse `CORTEX_DEMO_WH`, resource monitor, and `CORTEX_USER`. |
+| 2 | `01_setup_load_data_parse_pdf/02_load_data.sql` + upload | Creates `POLICIES_STAGE`. Then upload the 6 PDFs from `source_data/HR_policies_data_kaggle/` to it. |
+| 3 | `01_setup_load_data_parse_pdf/03_parsing_and_chunking.sql` | Builds `RAW_TEXT` and `DOC_CHUNKS`. |
+| 4 | `02_create_search_service_and_agent/01_create_search_service.sql` | Creates `POLICY_SEARCH` and tests it with `SEARCH_PREVIEW`. |
+| 5 | `02_create_search_service_and_agent/02_create_agent.sql` | Creates `HR_POLICY_AGENT`. Try it in Snowsight (AI & ML > Agents) or Snowflake CoWork. |
 
-```sql
-01_setup_load_data_parse_pdf/03_parsing_and_chunking.sql
-```
+**Part B: Microsoft Teams** (follow the comments in each script)
 
-### 4. Create Cortex Search Service
+| # | Step | What happens |
+|---|---|---|
+| 6 | `03_connect_to_TeamsApp/01_Authenticate_Microsoft_Snowflake_app.sql` | Note your Entra **Tenant ID**, replace `<TENANT-ID>` and create the external OAuth security integration. As Global Admin, open the two admin-consent links in the script to approve the Cortex Agents apps. Then create `TEAMS_CORTEX_AGENT_USER_ROLE` with access to the agent, search service and warehouse, and a Snowflake user whose email matches your Microsoft login. |
+| 7 | `03_connect_to_TeamsApp/02_access_teams_app_agent.sql` | In Teams: Apps > search **Snowflake Cortex Agents** > Add, connect your Snowflake account, pick `HR_POLICY_AGENT` and start chatting. |
 
-Create the Cortex Search Service on top of the chunked policy table.
+**Placeholders:** `<TENANT-ID>` and your own Microsoft email and Snowflake user in step 6. Nothing secret is stored in the repo.
 
-```sql
-02_create_search_service_and_agent/01_create_search_service.sql
-```
+## Expected output
 
-### 5. Create HR Policy Agent
+- `DOC_CHUNKS` with chunks from all 6 PDFs, each with its file URL.
+- "What is the notice period?" returns the answer from `noticeperiod.pdf` and names it.
+- "When does the investment declaration window open?" returns *"This information is not covered in the currently available HR policy documents. Please contact the HR or payroll team for clarification."*
+- The same conversation works in Teams (see `docs/teams_conversation.png`).
 
-Create a Cortex Agent that uses only the Cortex Search Service.
+## Troubleshooting
 
-```sql
-02_create_search_service_and_agent/02_create_agent.sql
-```
-
-### 6. Use the Agent in Snowflake Cortex CoWork
-
-Open Cortex CoWork in Snowflake, select the HR Policy Agent, and ask questions such as:
-
-```text
-What is the leave policy?
-
-What are the office working hours?
-
-What is the notice period?
-
-Who is eligible for an annual health check-up?
-
-What is the process for official business travel?
-```
-
-![Cortex CoWork Conversation](docs/Agent_converstaion_cowork.png)
-
-### 7. Connect Agent to Microsoft Teams
-
-Configure Microsoft authentication and connect the Snowflake Cortex Agent to Microsoft Teams.
-
-```sql
-03_connect_to_TeamsApp/01_Authenticate_Microsoft_Snowflake_app.sql
-```
-
-```sql
-03_connect_to_TeamsApp/02_access_teams_app_agent.sql
-```
-
-![Microsoft Teams Agent Conversation](docs/teams_conversation.png)
-
-## Agent Behaviour
-
-The agent is designed to:
-
-- Search the uploaded HR policy documents for every question.
-- Answer only from retrieved policy content.
-- Avoid generating or assuming policy details.
-- Clearly say when a question is outside the available documents.
-- Mention the relevant policy document where possible.
-
-Example unsupported question:
-
-```text
-When does the investment declaration window open?
-```
-
-Expected response:
-
-```text
-This information is not covered in the currently available HR policy documents.
-Please contact the HR or payroll team for clarification.
-```
-
-## Snowflake Features Used
-
-- Snowflake Stage
-- AI Parse Document
-- Document chunking
-- Cortex Search Service
-- Cortex Agent
-- Cortex CoWork
-- Microsoft Teams integration
+| Problem | Fix |
+|---|---|
+| `RAW_TEXT` is empty | Upload the PDFs before step 3 and refresh the stage directory: `ALTER STAGE HR_POLICIES_DB.DEV.POLICIES_STAGE REFRESH;` |
+| Teams says you have no access | The Snowflake user's email must match your Microsoft login (UPN), and that user needs `TEAMS_CORTEX_AGENT_USER_ROLE` as default role. |
+| Consent error in Teams | Both admin-consent links must be approved by a Global Administrator of that tenant. |
+| Agent makes up policy details | Keep the "use POLICY_SEARCH for every question, answer only from results" instructions in `02_create_agent.sql`. |
 
 ## Cleanup
 
-Run the cleanup script to remove objects created for this project.
+Run `cleanup/cleanup_objects.sql`. **Replace `TEAMS_DEEPTI`** with the user you created. It drops the schema, database, warehouse, security integration, user and role. Remove the app from Teams and cancel the Microsoft trial if you made one.
 
-```sql
-cleanup/cleanup_objects.sql
-```
+## What you'll learn
 
-## Disclaimer
+- PDF → chunks → Cortex Search, all inside Snowflake
+- Writing agent instructions that keep answers grounded
+- Exposing a Cortex Agent in Microsoft Teams with Entra ID OAuth
+- Role-based access for agent users
 
-This project is created for demonstration purposes. The agent answers only from the uploaded HR policy documents and should not replace official guidance from HR, payroll, legal, tax, or compliance teams.
+> Sample policies only. Always check your own company's HR team.
+## More from DeeptiBuilds
+
+I build real Snowflake, data engineering and Gen AI projects every week and share the code here.
+
+[![YouTube](https://img.shields.io/badge/YouTube-@DeeptiBuilds-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://www.youtube.com/@DeeptiBuilds)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Deepti%20Agrawal-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/deeptiagrawal29)
+[![Medium](https://img.shields.io/badge/Medium-Articles-000000?style=for-the-badge&logo=medium&logoColor=white)](https://medium.com/@deepti.agl2912)
+
+If this helped, a ⭐ on the repo helps other people find it.
